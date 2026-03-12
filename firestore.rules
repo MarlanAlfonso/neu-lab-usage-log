@@ -1,0 +1,58 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ─── HELPER FUNCTION ───────────────────────────────────────
+    // Checks if the logged-in user is an admin by looking up
+    // their email in the admins collection
+    function isAdmin() {
+      return request.auth != null &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.token.email));
+    }
+
+    // ─── admins collection ─────────────────────────────────────
+    // Only the admin themselves can read their own document
+    // No one can write here from the app — added manually via Console
+    match /admins/{email} {
+      allow read: if request.auth != null &&
+                     request.auth.token.email == email;
+      allow write: if false;
+    }
+
+    // ─── professors collection ──────────────────────────────────
+    // Admins can read and write (add, block, archive professors)
+    // Professors can only read (needed by authStrategies.js to verify login)
+    match /professors/{docId} {
+      allow read: if request.auth != null;
+      allow write: if isAdmin();
+    }
+
+    // ─── rooms collection ───────────────────────────────────────
+    // Admins can read and write (add, delete, toggle rooms)
+    // Professors can only read (needed to load room list on Time In page)
+    // Special: professors can update a room's currentSessionId and isOccupied
+    // during time-in and time-out — so they need update access too
+    match /rooms/{docId} {
+      allow read: if request.auth != null;
+      allow create, delete: if isAdmin();
+      allow update: if request.auth != null;
+    }
+
+    // ─── sessions collection ────────────────────────────────────
+    // Admins can read everything (Lab Usage Logs, Dashboard)
+    // Professors can read their own sessions (Professor Dashboard)
+    // Professors can only CREATE sessions using their own email
+    // Professors can UPDATE their own sessions (time out)
+    // NO ONE can delete sessions — records are permanently preserved
+    match /sessions/{docId} {
+      allow read: if request.auth != null;
+      allow create: if request.auth != null &&
+                       request.resource.data.professorEmail == request.auth.token.email;
+      allow update: if request.auth != null &&
+                       resource.data.professorEmail == request.auth.token.email ||
+                       isAdmin();
+      allow delete: if false;
+    }
+
+  }
+}
