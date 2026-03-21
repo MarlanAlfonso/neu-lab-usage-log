@@ -5,12 +5,17 @@
 // REVISION 1 CHANGES:
 //   + archiveProfessor(professorId, currentArchivedStatus)
 //   ~ subscribeToProfessors() — now accepts showArchived param
+//
+// REVISION 2 (Admin Preview):
+//   + addAdminAsTemporaryProfessor(user)
+//   + removeAdminTemporaryProfessor(email)
 // ============================================================
 
 import {
   collection,
   doc,
   addDoc,
+  setDoc,
   updateDoc,
   deleteDoc,
   query,
@@ -35,7 +40,7 @@ export const addProfessor = async ({ name, email, department }) => {
     email: email.trim().toLowerCase(),
     department,
     isBlocked: false,
-    isArchived: false,        // ✅ REVISION 1: explicit default
+    isArchived: false,
     createdAt: serverTimestamp(),
   });
 };
@@ -80,7 +85,6 @@ export const toggleProfessorBlock = async (professorId, currentBlockedStatus) =>
   });
 };
 
-// ✅ REVISION 1: Archive instead of delete
 /**
  * Toggles a professor's archived status.
  * Archived professors cannot log in (enforced in authStrategies.js).
@@ -98,46 +102,22 @@ export const archiveProfessor = async (professorId, currentArchivedStatus) => {
 /**
  * Subscribes to the professors list in real-time.
  *
- * REVISION 1 UPDATE:
- * - Default behavior (showArchived = false): returns only active professors
- *   where isArchived == false OR isArchived is undefined (legacy records)
- * - Pass showArchived = true to get archived professors
- * - Pass showArchived = "all" to get all professors (used by AdminDashboard
- *   to populate both Active and Archived tabs with a single subscription)
- *
  * @param {function} callback - receives array of professor objects
  * @param {"all"|boolean} showArchived - filter mode (default: "all" for admin)
- * @returns {function} unsubscribe function — call on component unmount!
- *
- * @example — Admin Dashboard (both tabs, one subscription):
- * useEffect(() => {
- *   const unsub = subscribeToProfessors((data) => setProfessors(data));
- *   return () => unsub();
- * }, []);
- *
- * @example — Active professors only:
- * const unsub = subscribeToProfessors(callback, false);
- *
- * @example — Archived professors only:
- * const unsub = subscribeToProfessors(callback, true);
+ * @returns {function} unsubscribe function
  */
 export const subscribeToProfessors = (callback, showArchived = "all") => {
   let q;
 
   if (showArchived === "all") {
-    // Fetch all — UI filters into tabs
     q = query(collection(db, PROFESSORS), orderBy("createdAt", "desc"));
   } else if (showArchived === true) {
-    // Archived only
     q = query(
       collection(db, PROFESSORS),
       where("isArchived", "==", true),
       orderBy("createdAt", "desc")
     );
   } else {
-    // Active only (isArchived == false OR field missing on legacy records)
-    // Firestore doesn't support OR across missing fields natively,
-    // so we fetch all and filter client-side for legacy safety.
     q = query(collection(db, PROFESSORS), orderBy("createdAt", "desc"));
     return onSnapshot(q, (snap) => {
       const active = snap.docs
@@ -148,6 +128,41 @@ export const subscribeToProfessors = (callback, showArchived = "all") => {
   }
 
   return onSnapshot(q, (snap) => {
-    callback(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+    // ✅ REVISION 2: Filter out admin preview docs from professor lists
+    const profs = snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .filter((p) => !p.isAdminPreview);
+    callback(profs);
   });
+};
+
+// ── Admin Preview Helpers ─────────────────────────────────────────────────────
+
+/**
+ * Temporarily registers the admin as a professor so ProtectedRoute
+ * allows access to /professor. Uses email as doc ID for easy cleanup.
+ * The isAdminPreview flag hides this doc from all professor lists.
+ *
+ * @param {Object} user - Firebase auth user object
+ */
+export const addAdminAsTemporaryProfessor = async (user) => {
+  await setDoc(doc(db, PROFESSORS, user.email), {
+    name: user.displayName || "Admin (Preview)",
+    email: user.email,
+    department: "System Administrator",
+    isBlocked: false,
+    isArchived: false,
+    isAdminPreview: true,   // hides from subscribeToProfessors lists
+    createdAt: new Date(),
+  });
+};
+
+/**
+ * Removes the temporary professor doc created by addAdminAsTemporaryProfessor.
+ * Called when admin clicks "Exit Preview" or on AdminDashboard mount (cleanup).
+ *
+ * @param {string} email - admin's email address (used as doc ID)
+ */
+export const removeAdminTemporaryProfessor = async (email) => {
+  await deleteDoc(doc(db, PROFESSORS, email));
 };

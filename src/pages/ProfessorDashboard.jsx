@@ -1,13 +1,27 @@
+// ============================================================
+// src/pages/ProfessorDashboard.jsx
+//
+// REVISION 2 (Admin Preview):
+//   + isAdminPreview state — detected from Firestore doc flag
+//   + Orange sticky banner when in preview mode
+//   + handleExitPreview() — removes temp doc, navigates to /admin
+// ============================================================
+
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { getAuth, signOut } from "firebase/auth";
+import { doc, getDoc } from "firebase/firestore";
+import { db } from "../firebase";
 
-// ✅ Repository imports — no more direct Firebase calls
 import {
   subscribeToProfessorSessions,
   subscribeToActiveProfessorSession,
 } from "../repositories/sessionRepository";
-import { getProfessorByEmail } from "../repositories/professorRepository";
+import {
+  getProfessorByEmail,
+  removeAdminTemporaryProfessor,  // ✅ REVISION 2
+} from "../repositories/professorRepository";
+
 const auth = getAuth();
 
 export default function ProfessorDashboard() {
@@ -26,27 +40,53 @@ export default function ProfessorDashboard() {
   const [loading, setLoading] = useState(true);
   const [elapsed, setElapsed] = useState("");
 
+  // ✅ REVISION 2: Admin preview state
+  const [isAdminPreview, setIsAdminPreview] = useState(false);
+
   // ── Fetch professor name via Repository ──────────────────────────────────
   useEffect(() => {
     if (!user) return;
     const fetchProf = async () => {
-      // ✅ Repository call — no getDocs here
       const prof = await getProfessorByEmail(user.email);
       setProfessorName(prof?.name || user.displayName || "Professor");
     };
     fetchProf();
   }, [user]);
 
+  // ✅ REVISION 2: Check if this is an admin preview session
+  useEffect(() => {
+    if (!user) return;
+    const checkPreview = async () => {
+      try {
+        const snap = await getDoc(doc(db, "professors", user.email));
+        if (snap.exists() && snap.data().isAdminPreview === true) {
+          setIsAdminPreview(true);
+        }
+      } catch {
+        // Doc doesn't exist or error — not a preview session
+      }
+    };
+    checkPreview();
+  }, [user]);
+
+  // ✅ REVISION 2: Exit preview — remove temp doc and go back to admin
+  const handleExitPreview = async () => {
+    try {
+      await removeAdminTemporaryProfessor(user.email);
+    } catch {
+      // Doc may already be gone — safe to ignore
+    }
+    navigate("/admin");
+  };
+
   // ── Real-time session listeners via Repository (Observer Pattern) ────────
   useEffect(() => {
     if (!user) return;
 
-    // ✅ Repository call — subscribe to active session
     const unsubActive = subscribeToActiveProfessorSession(user.email, (active) => {
       setActiveSession(active || null);
     });
 
-    // ✅ Repository call — subscribe to recent completed sessions
     const unsubRecent = subscribeToProfessorSessions(user.email, (all) => {
       const recent = all.filter((s) => s.status !== "active").slice(0, 5);
       setRecentSessions(recent);
@@ -106,6 +146,23 @@ export default function ProfessorDashboard() {
 
   return (
     <div style={styles.root}>
+
+      {/* ✅ REVISION 2: Admin Preview Banner — sticky, above everything */}
+      {isAdminPreview && (
+        <div style={styles.previewBanner}>
+          <div style={styles.previewBannerLeft}>
+            <span style={styles.previewBannerIcon}>👁️</span>
+            <span style={styles.previewBannerText}>
+              <strong>Admin Preview Mode</strong> — You are viewing as a Professor.
+              Sessions created here are real.
+            </span>
+          </div>
+          <button onClick={handleExitPreview} style={styles.previewExitBtn}>
+            ✕ Exit Preview
+          </button>
+        </div>
+      )}
+
       {/* Header */}
       <header style={styles.header}>
         <div style={styles.headerBrand}>
@@ -120,7 +177,10 @@ export default function ProfessorDashboard() {
         <div style={styles.headerRight}>
           <div style={styles.headerUserInfo}>
             <span style={styles.headerUserLabel}>LOGGED IN AS</span>
-            <span style={styles.headerUserName}>Prof. {firstName}</span>
+            <span style={styles.headerUserName}>
+              {/* ✅ REVISION 2: Show Admin label in preview mode */}
+              {isAdminPreview ? "Admin (Preview)" : `Prof. ${firstName}`}
+            </span>
           </div>
           {user?.photoURL ? (
             <img src={user.photoURL} alt="avatar" style={styles.avatar} />
@@ -291,6 +351,48 @@ export default function ProfessorDashboard() {
 
 const styles = {
   root: { minHeight: "100vh", backgroundColor: "#f6f8f6", fontFamily: "'Arial', sans-serif" },
+
+  // ✅ REVISION 2: Preview banner styles
+  previewBanner: {
+    position: "sticky",
+    top: 0,
+    zIndex: 100,
+    backgroundColor: "#FF9800",
+    color: "#fff",
+    padding: "10px 20px",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+    flexWrap: "wrap",
+    fontFamily: "Arial, sans-serif",
+    boxShadow: "0 2px 8px rgba(255,152,0,0.35)",
+  },
+  previewBannerLeft: {
+    display: "flex",
+    alignItems: "center",
+    gap: 8,
+  },
+  previewBannerIcon: {
+    fontSize: 16,
+  },
+  previewBannerText: {
+    fontSize: 13,
+    lineHeight: 1.4,
+  },
+  previewExitBtn: {
+    backgroundColor: "#fff",
+    color: "#E65100",
+    border: "none",
+    borderRadius: 6,
+    padding: "6px 14px",
+    fontSize: 12,
+    fontWeight: "bold",
+    cursor: "pointer",
+    fontFamily: "Arial, sans-serif",
+    whiteSpace: "nowrap",
+  },
+
   header: { display: "flex", alignItems: "center", justifyContent: "space-between", padding: "12px 24px", backgroundColor: "#fff", borderBottom: "1px solid rgba(26,107,42,0.1)", position: "sticky", top: 0, zIndex: 50, boxShadow: "0 1px 4px rgba(0,0,0,0.06)" },
   headerBrand: { display: "flex", alignItems: "center", gap: 10 },
   headerIcon: { width: 34, height: 34, borderRadius: 8, backgroundColor: "rgba(26,107,42,0.1)", display: "flex", alignItems: "center", justifyContent: "center" },

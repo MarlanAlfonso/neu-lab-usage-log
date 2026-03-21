@@ -6,13 +6,17 @@
 // REVISION 2: Room Management Full Redesign
 // REVISION 3: Lab Usage Logs Quick Filter Buttons
 // REVISION 4: QR Code Generator Tab Removed
+// REVISION 5 (Admin Preview):
+//   + "Preview as Professor" button in sidebar footer
+//   + addAdminAsTemporaryProfessor / removeAdminTemporaryProfessor imports
+//   + previewing state + cleanup on mount
 // ============================================================
 
 import { useState, useEffect, useRef } from "react";
 import { auth } from "../firebase";
 import { signOut } from "firebase/auth";
 import { useNavigate } from "react-router-dom";
-import { QRCodeCanvas } from "qrcode.react"; // ✅ KEPT — used in Room QR modal
+import { QRCodeCanvas } from "qrcode.react";
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend } from "recharts";
 
 // ✅ Repository imports
@@ -22,7 +26,9 @@ import {
   addProfessor,
   professorExists,
   toggleProfessorBlock,
-  archiveProfessor,          // ✅ REVISION 1: new import
+  archiveProfessor,
+  addAdminAsTemporaryProfessor,     // ✅ REVISION 5
+  removeAdminTemporaryProfessor,    // ✅ REVISION 5
 } from "../repositories/professorRepository";
 import {
   subscribeToRooms,
@@ -31,7 +37,7 @@ import {
   roomExists,
   toggleRoomStatus,
   deleteRoom,
-  forceTimeOutRoom,          // ✅ REVISION 2: new import
+  forceTimeOutRoom,
   FALLBACK_ROOMS,
 } from "../repositories/roomRepository";
 
@@ -67,13 +73,10 @@ const toCSV = (rows, cols) => { const header = cols.map(c => c.label).join(",");
 const downloadCSV = (content, filename) => { const blob = new Blob([content], { type: "text/csv" }); const url = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = url; a.download = filename; a.click(); URL.revokeObjectURL(url); };
 
 // ─── REVISION 3: QUICK FILTER HELPERS ────────────────────────────────────────
-const getTodayString = () => {
-  const d = new Date();
-  return d.toISOString().split("T")[0]; // "YYYY-MM-DD"
-};
+const getTodayString = () => { const d = new Date(); return d.toISOString().split("T")[0]; };
 const getThisWeekRange = () => {
   const today = new Date();
-  const day = today.getDay(); // 0=Sun, 1=Mon...
+  const day = today.getDay();
   const monday = new Date(today);
   monday.setDate(today.getDate() - (day === 0 ? 6 : day - 1));
   return { from: monday.toISOString().split("T")[0], to: getTodayString() };
@@ -117,6 +120,7 @@ const Icon = ({ name, size = 18, color = "currentColor" }) => {
     close: <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>,
     archive: <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>,
     qr: <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2"><rect x="3" y="3" width="5" height="5"/><rect x="16" y="3" width="5" height="5"/><rect x="3" y="16" width="5" height="5"/><path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/><path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/></svg>,
+    preview: <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>,
   };
   return icons[name] || null;
 };
@@ -136,6 +140,8 @@ const S = {
   adminInfo: { display: "flex", alignItems: "center", gap: 10, padding: "8px 14px", borderRadius: 8, marginBottom: 6 },
   adminAvatar: { width: 32, height: 32, borderRadius: "50%", backgroundColor: "rgba(255,255,255,0.2)", display: "flex", alignItems: "center", justifyContent: "center", color: "#fff", fontWeight: "bold", fontSize: 12, flexShrink: 0 },
   logoutBtn: { display: "flex", alignItems: "center", gap: 8, width: "100%", padding: "9px 14px", borderRadius: 8, border: "1px solid rgba(255,255,255,0.2)", backgroundColor: "transparent", color: "rgba(255,255,255,0.8)", fontSize: 13, cursor: "pointer", fontFamily: "Arial, sans-serif" },
+  // ✅ REVISION 5: Preview button style
+  previewBtn: { display: "flex", alignItems: "center", gap: 8, width: "100%", padding: "9px 14px", borderRadius: 8, border: "1px solid rgba(255,152,0,0.4)", backgroundColor: "rgba(255,152,0,0.15)", color: "#FFB74D", fontSize: 13, cursor: "pointer", fontFamily: "Arial, sans-serif", marginBottom: 8 },
   main: { flex: 1, display: "flex", flexDirection: "column", overflow: "hidden" },
   topbar: { backgroundColor: BRAND.white, borderBottom: `1px solid ${BRAND.border}`, padding: "0 20px", height: 60, display: "flex", alignItems: "center", justifyContent: "space-between", flexShrink: 0, boxShadow: "0 1px 4px rgba(0,0,0,0.05)", gap: 12 },
   hamburger: { background: "none", border: "none", cursor: "pointer", padding: 6, borderRadius: 6, display: "flex", flexDirection: "column", gap: 5, flexShrink: 0 },
@@ -187,10 +193,8 @@ const S = {
   filterLabel: { fontSize: 11, fontWeight: "bold", color: BRAND.textMuted, textTransform: "uppercase", letterSpacing: "0.05em" },
   filterInput: { padding: "8px 12px", border: `1px solid ${BRAND.border}`, borderRadius: 8, fontSize: 13, fontFamily: "Arial, sans-serif", backgroundColor: BRAND.white, color: BRAND.text, outline: "none" },
   emptyState: { textAlign: "center", padding: "40px 24px", color: BRAND.textMuted, fontSize: 14 },
-  // ✅ REVISION 1: Tab toggle styles
   tabToggle: { display: "flex", gap: 0, border: `1px solid ${BRAND.border}`, borderRadius: 8, overflow: "hidden" },
   tabBtn: (active) => ({ padding: "7px 18px", fontSize: 13, fontWeight: active ? "bold" : "normal", border: "none", cursor: "pointer", fontFamily: "Arial, sans-serif", backgroundColor: active ? BRAND.green : BRAND.white, color: active ? "#fff" : BRAND.textMuted, transition: "all 0.15s" }),
-  // ✅ REVISION 3: Quick filter button styles
   quickFilterBtn: (active) => ({ padding: "6px 14px", fontSize: 12, fontWeight: active ? "bold" : "normal", borderRadius: 6, border: `1px solid ${active ? BRAND.green : BRAND.border}`, cursor: "pointer", fontFamily: "Arial, sans-serif", backgroundColor: active ? BRAND.green : BRAND.white, color: active ? "#fff" : BRAND.textMuted, transition: "all 0.15s" }),
 };
 
@@ -214,13 +218,13 @@ export default function AdminDashboard() {
   const [loadingSessions, setLoadingSessions] = useState(true);
   const [loadingRooms, setLoadingRooms] = useState(true);
 
-  // ✅ REVISION 1: Professor tab state (Active | Archived)
-  const [profTab, setProfTab] = useState("active"); // "active" | "archived"
+  // Professor tab state
+  const [profTab, setProfTab] = useState("active");
 
   // UI state
   const [searchProf, setSearchProf] = useState("");
   const [showAddModal, setShowAddModal] = useState(false);
-  const [confirmArchive, setConfirmArchive] = useState(null); // ✅ REVISION 1: replaces confirmDelete
+  const [confirmArchive, setConfirmArchive] = useState(null);
   const [toast, setToast] = useState(null);
   const [form, setForm] = useState({ name: "", email: "", department: "" });
   const [formError, setFormError] = useState("");
@@ -234,14 +238,13 @@ export default function AdminDashboard() {
   const [filterRoom, setFilterRoom] = useState("");
   const [filterDateFrom, setFilterDateFrom] = useState("");
   const [filterDateTo, setFilterDateTo] = useState("");
-
-  // ✅ REVISION 2: Room management state
-  const [confirmForceOut, setConfirmForceOut] = useState(null); // { room, session }
-  const [showQRModal, setShowQRModal] = useState(null);         // room name string
-  const [liveDurations, setLiveDurations] = useState({});       // { roomName: secondsElapsed }
-
-  // ✅ REVISION 3: Quick filter state
+  const [confirmForceOut, setConfirmForceOut] = useState(null);
+  const [showQRModal, setShowQRModal] = useState(null);
+  const [liveDurations, setLiveDurations] = useState({});
   const [activeQuickFilter, setActiveQuickFilter] = useState("all");
+
+  // ✅ REVISION 5: Preview mode state
+  const [previewing, setPreviewing] = useState(false);
 
   // ── Responsive ──────────────────────────────────────────────────────────
   useEffect(() => {
@@ -250,10 +253,17 @@ export default function AdminDashboard() {
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  // ── Firestore via Repositories (Observer Pattern) ────────────────────────
+  // ✅ REVISION 5: Cleanup any leftover preview doc on mount
+  // Handles the case where admin closed the tab mid-preview
   useEffect(() => {
-    // ✅ REVISION 1: Subscribe to ALL professors (both active + archived)
-    // We fetch all and filter in UI so both tabs work with one subscription
+    if (!user?.email) return;
+    removeAdminTemporaryProfessor(user.email).catch(() => {
+      // Doc didn't exist — safe to ignore
+    });
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── Firestore subscriptions ──────────────────────────────────────────────
+  useEffect(() => {
     const unsub = subscribeToProfessors((data) => {
       setProfessors(data);
       setLoadingProfs(false);
@@ -284,7 +294,7 @@ export default function AdminDashboard() {
     return () => unsub();
   }, []);
 
-  // ✅ REVISION 2: Live duration ticker — updates every second for occupied rooms
+  // ── Live duration ticker ─────────────────────────────────────────────────
   useEffect(() => {
     const activeSessions = sessions.filter(s => s.status === "active");
     const interval = setInterval(() => {
@@ -303,7 +313,6 @@ export default function AdminDashboard() {
   // ── Stats ────────────────────────────────────────────────────────────────
   useEffect(() => {
     const today = new Date(); today.setHours(0, 0, 0, 0);
-    // ✅ REVISION 1: count archived instead of blocked for overview stat
     setStats({
       totalProfessors: professors.filter(p => !p.isArchived).length,
       archivedProfessors: professors.filter(p => p.isArchived).length,
@@ -341,7 +350,6 @@ export default function AdminDashboard() {
     } catch { showToast("Failed to update.", "error"); }
   }
 
-  // ✅ REVISION 1: Archive/Unarchive instead of delete
   async function handleArchive(prof) {
     try {
       await archiveProfessor(prof.id, prof.isArchived);
@@ -381,7 +389,6 @@ export default function AdminDashboard() {
     } catch { showToast("Failed to delete room.", "error"); }
   }
 
-  // ✅ REVISION 2: Force time out
   async function handleForceTimeOut(session, room) {
     try {
       const elapsed = liveDurations[room.name] ?? 0;
@@ -392,16 +399,28 @@ export default function AdminDashboard() {
     } catch { showToast("Failed to force time out.", "error"); }
   }
 
+  // ✅ REVISION 5: Preview as Professor
+  async function handlePreviewAsProfessor() {
+    try {
+      setPreviewing(true);
+      await addAdminAsTemporaryProfessor(user);
+      navigate("/professor");
+    } catch (err) {
+      console.error("Preview failed:", err);
+      showToast("Failed to enter preview mode.", "error");
+      setPreviewing(false);
+    }
+  }
+
   async function handleLogout() { await signOut(auth); navigate("/"); }
   function goTab(tab) { setActiveTab(tab); if (!isDesktop) setSidebarOpen(false); }
 
-  // ── REVISION 2: Derive active sessions by room ─────────────────────────
+  // ── Derived state ──────────────────────────────────────────────────────
   const activeSessionsByRoom = {};
   sessions.filter(s => s.status === "active").forEach(s => {
     activeSessionsByRoom[s.roomName] = s;
   });
 
-  // ── REVISION 1: Filtered professors by tab ────────────────────────────────
   const filteredProfs = professors.filter(p => {
     const isArchived = p.isArchived === true;
     if (profTab === "active" && isArchived) return false;
@@ -410,7 +429,6 @@ export default function AdminDashboard() {
     return p.name?.toLowerCase().includes(q) || p.email?.toLowerCase().includes(q) || p.department?.toLowerCase().includes(q);
   });
 
-  // ── REVISION 3: Filtered sessions with quick filter logic ─────────────────
   const filteredSessions = sessions.filter(s => {
     if (filterProf && !s.professorEmail?.toLowerCase().includes(filterProf.toLowerCase()) && !s.professorName?.toLowerCase().includes(filterProf.toLowerCase())) return false;
     if (filterRoom && s.roomName !== filterRoom) return false;
@@ -428,7 +446,7 @@ export default function AdminDashboard() {
   }
 
   function handleManualDateChange(field, value) {
-    setActiveQuickFilter(""); // deactivate quick filter highlight
+    setActiveQuickFilter("");
     if (field === "from") setFilterDateFrom(value);
     else setFilterDateTo(value);
   }
@@ -442,34 +460,22 @@ export default function AdminDashboard() {
     downloadCSV(toCSV(rows, [{ label: "Professor", key: "professor" }, { label: "Email", key: "email" }, { label: "Room", key: "room" }, { label: "Time In", key: "timeIn" }, { label: "Time Out", key: "timeOut" }, { label: "Duration", key: "duration" }, { label: "Status", key: "status" }]), `neu-lab-sessions-${Date.now()}.csv`);
   }
 
-  // ✅ REVISION 2: QR download — kept from original, used in Room QR modal
   function downloadQR(room) {
     const qrCanvas = document.getElementById(`qr-modal-canvas-${room}`);
     if (!qrCanvas) return;
-
-    // Create a composite canvas: QR + room name label
     const padding = 24;
     const labelHeight = 48;
     const composite = document.createElement("canvas");
     composite.width = qrCanvas.width + padding * 2;
     composite.height = qrCanvas.height + padding * 2 + labelHeight;
-
     const ctx = composite.getContext("2d");
-
-    // White background
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, composite.width, composite.height);
-
-    // Draw QR centered with padding
     ctx.drawImage(qrCanvas, padding, padding);
-
-    // Draw room name below QR
     ctx.fillStyle = "#1A6B2A";
     ctx.font = "bold 28px Arial";
     ctx.textAlign = "center";
     ctx.fillText(room, composite.width / 2, qrCanvas.height + padding + labelHeight - 8);
-
-    // Download
     const a = document.createElement("a");
     a.href = composite.toDataURL("image/png");
     a.download = `QR-${room}.png`;
@@ -478,7 +484,6 @@ export default function AdminDashboard() {
 
   const barData = getLast7DaysData(sessions);
   const pieData = getRoomUsageData(sessions, activeRoomNames);
-  // ✅ REVISION 1: Badge now shows archived count (more actionable than blocked)
   const navBadges = { professors: professors.filter(p => p.isArchived).length, logs: sessions.filter(s => s.status === "active").length };
   const sidebarEffectiveOpen = isDesktop ? true : sidebarOpen;
 
@@ -560,7 +565,6 @@ export default function AdminDashboard() {
     </div>
   );
 
-  // ✅ REVISION 1: Professor Management with Active | Archived tabs
   const renderProfessors = () => (
     <div>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 22, flexWrap: "wrap", gap: 12 }}>
@@ -569,12 +573,10 @@ export default function AdminDashboard() {
       </div>
       <div style={S.card}>
         <div style={S.cardHeader}>
-          {/* Search */}
           <div style={{ display: "flex", alignItems: "center", gap: 8, border: `1px solid ${BRAND.border}`, borderRadius: 8, padding: "7px 12px", backgroundColor: BRAND.bg, flex: 1, maxWidth: 320 }}>
             <Icon name="search" size={14} color={BRAND.textMuted} />
             <input style={{ border: "none", background: "transparent", outline: "none", fontSize: 13, fontFamily: "Arial, sans-serif", flex: 1, color: BRAND.text }} placeholder="Search by name, email, or department..." value={searchProf} onChange={e => setSearchProf(e.target.value)} />
           </div>
-          {/* ✅ REVISION 1: Tab toggle */}
           <div style={S.tabToggle}>
             <button style={S.tabBtn(profTab === "active")} onClick={() => setProfTab("active")}>Active ({professors.filter(p => !p.isArchived).length})</button>
             <button style={S.tabBtn(profTab === "archived")} onClick={() => setProfTab("archived")}>Archived ({professors.filter(p => p.isArchived).length})</button>
@@ -598,7 +600,6 @@ export default function AdminDashboard() {
                     <td style={{ ...S.td, color: p.isArchived ? BRAND.textMuted : BRAND.green }}>{p.email}</td>
                     <td style={S.td}><span style={S.badgeRoom}>{p.department}</span></td>
                     <td style={S.td}>
-                      {/* ✅ REVISION 1: Show "Archived" badge for archived profs */}
                       {p.isArchived
                         ? <span style={S.badgeArchived}><span style={{ width: 6, height: 6, borderRadius: "50%", backgroundColor: "#9ca3af", display: "inline-block" }}></span>Archived</span>
                         : <span style={p.isBlocked ? S.badgeBlocked : S.badgeActive}><span style={{ width: 6, height: 6, borderRadius: "50%", backgroundColor: p.isBlocked ? BRAND.red : "#4caf50", display: "inline-block" }}></span>{p.isBlocked ? "Blocked" : "Active"}</span>
@@ -607,7 +608,6 @@ export default function AdminDashboard() {
                     <td style={{ ...S.td, color: BRAND.textMuted }}>{formatDate(p.createdAt)}</td>
                     <td style={{ ...S.td, textAlign: "right" }}>
                       <div style={{ display: "flex", gap: 7, justifyContent: "flex-end" }}>
-                        {/* ✅ REVISION 1: Archive tab shows Unarchive; Active tab shows Block + Archive */}
                         {profTab === "archived" ? (
                           <button style={S.btnSuccess} onClick={() => setConfirmArchive(p)}>Unarchive</button>
                         ) : (
@@ -629,7 +629,6 @@ export default function AdminDashboard() {
     </div>
   );
 
-  // ✅ REVISION 2: Room Management full redesign
   const renderRooms = () => (
     <div>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 22, flexWrap: "wrap", gap: 12 }}>
@@ -645,7 +644,6 @@ export default function AdminDashboard() {
         </div>
         <div style={{ overflowX: "auto" }}>
           <table style={S.table}>
-            {/* ✅ REVISION 2: New columns — removed "Date Added", added "Duration" */}
             <thead><tr>{["Room Name", "Description", "Floor / Location", "Status", "Duration", "Actions"].map(h => <th key={h} style={{ ...S.th, textAlign: h === "Actions" ? "right" : "left" }}>{h}</th>)}</tr></thead>
             <tbody>
               {loadingRooms ? <tr><td colSpan={6} style={S.emptyState}>Loading rooms...</td></tr>
@@ -654,7 +652,6 @@ export default function AdminDashboard() {
                   const activeSession = activeSessionsByRoom[r.name];
                   const isOccupied = !!activeSession;
                   const elapsedSec = liveDurations[r.name];
-
                   return (
                     <tr key={r.id} onMouseEnter={e => e.currentTarget.style.backgroundColor = BRAND.bg} onMouseLeave={e => e.currentTarget.style.backgroundColor = ""}>
                       <td style={S.td}>
@@ -670,18 +667,15 @@ export default function AdminDashboard() {
                       </td>
                       <td style={{ ...S.td, color: BRAND.textMuted }}>{r.description || "—"}</td>
                       <td style={{ ...S.td, color: BRAND.textMuted }}>{r.floor || "—"}</td>
-                      {/* ✅ REVISION 2: Occupied/Unoccupied status derived from sessions */}
                       <td style={S.td}>
                         {isOccupied
                           ? <span style={S.badgeOccupied}><span style={{ width: 6, height: 6, borderRadius: "50%", backgroundColor: BRAND.red, display: "inline-block" }}></span>Occupied</span>
                           : <span style={S.badgeUnoccupied}><span style={{ width: 6, height: 6, borderRadius: "50%", backgroundColor: "#4caf50", display: "inline-block" }}></span>Unoccupied</span>
                         }
                       </td>
-                      {/* ✅ REVISION 2: Live duration column */}
                       <td style={{ ...S.td, fontFamily: "monospace", fontSize: 13, color: isOccupied ? BRAND.red : BRAND.textMuted }}>
                         {isOccupied && elapsedSec !== undefined ? formatDuration(elapsedSec) : "—"}
                       </td>
-                      {/* ✅ REVISION 2: Context-aware actions */}
                       <td style={{ ...S.td, textAlign: "right" }}>
                         <div style={{ display: "flex", gap: 7, justifyContent: "flex-end" }}>
                           {isOccupied && (
@@ -703,7 +697,6 @@ export default function AdminDashboard() {
     </div>
   );
 
-  // ✅ REVISION 3: Lab Usage Logs with Quick Filter Buttons
   const renderLogs = () => (
     <div>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 22, flexWrap: "wrap", gap: 12 }}>
@@ -711,8 +704,6 @@ export default function AdminDashboard() {
         <button style={S.btnSecondary} onClick={handleExportCSV}><Icon name="download" size={14} color={BRAND.green} /> Export CSV</button>
       </div>
       <div style={{ ...S.card, marginBottom: 18, padding: "16px 18px" }}>
-
-        {/* ✅ REVISION 3: Quick filter buttons row */}
         <div style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap" }}>
           {[
             { key: "all", label: "All" },
@@ -723,7 +714,6 @@ export default function AdminDashboard() {
             <button key={f.key} style={S.quickFilterBtn(activeQuickFilter === f.key)} onClick={() => applyQuickFilter(f.key)}>{f.label}</button>
           ))}
         </div>
-
         <div style={S.filterRow}>
           <div style={S.filterItem}><span style={S.filterLabel}>Professor</span><input style={S.filterInput} placeholder="Name or email..." value={filterProf} onChange={e => setFilterProf(e.target.value)} /></div>
           <div style={S.filterItem}><span style={S.filterLabel}>Room</span><select style={S.filterInput} value={filterRoom} onChange={e => setFilterRoom(e.target.value)}><option value="">All Rooms</option>{activeRoomNames.map(r => <option key={r} value={r}>{r}</option>)}</select></div>
@@ -768,7 +758,6 @@ export default function AdminDashboard() {
           <div><div style={S.sidebarTitle}>NEU Lab Log System</div><div style={S.sidebarSubtitle}>Admin Panel</div></div>
         </div>
         <nav style={S.sidebarNav}>
-          {/* ✅ REVISION 4: QR Code Generator entry removed */}
           {[
             { id: "overview", label: "Dashboard", icon: "dashboard" },
             { id: "professors", label: "Professor Management", icon: "professors", badge: navBadges.professors },
@@ -787,8 +776,28 @@ export default function AdminDashboard() {
         <div style={S.sidebarFooter}>
           <div style={S.adminInfo}>
             <div style={S.adminAvatar}>{getInitials(user?.displayName || "Admin")}</div>
-            <div><div style={{ color: "#fff", fontSize: 13, fontWeight: "bold", lineHeight: 1.3 }}>{user?.displayName || "Admin"}</div><div style={{ color: "rgba(255,255,255,0.55)", fontSize: 11 }}>System Administrator</div></div>
+            <div>
+              <div style={{ color: "#fff", fontSize: 13, fontWeight: "bold", lineHeight: 1.3 }}>{user?.displayName || "Admin"}</div>
+              <div style={{ color: "rgba(255,255,255,0.55)", fontSize: 11 }}>System Administrator</div>
+            </div>
           </div>
+
+          {/* ✅ REVISION 5: Preview as Professor button */}
+          <button
+            style={{
+              ...S.previewBtn,
+              opacity: previewing ? 0.6 : 1,
+              cursor: previewing ? "not-allowed" : "pointer",
+            }}
+            onClick={handlePreviewAsProfessor}
+            disabled={previewing}
+            onMouseEnter={e => { if (!previewing) e.currentTarget.style.backgroundColor = "rgba(255,152,0,0.25)"; }}
+            onMouseLeave={e => { if (!previewing) e.currentTarget.style.backgroundColor = "rgba(255,152,0,0.15)"; }}
+          >
+            <Icon name="preview" size={14} color="#FFB74D" />
+            {previewing ? "Entering Preview..." : "Preview as Professor"}
+          </button>
+
           <button style={S.logoutBtn} onClick={handleLogout}
             onMouseEnter={e => e.currentTarget.style.backgroundColor = "rgba(255,255,255,0.08)"}
             onMouseLeave={e => e.currentTarget.style.backgroundColor = "transparent"}>
@@ -806,7 +815,6 @@ export default function AdminDashboard() {
               </button>
             )}
             <div>
-              {/* ✅ REVISION 4: "qr" removed from title map */}
               <div style={S.pageTitle}>{{ overview: "Dashboard", professors: "Professor Management", rooms: "Room Management", logs: "Lab Usage Logs" }[activeTab]}</div>
               <div style={S.pageSubtitle}>New Era University — College of Computing Studies</div>
             </div>
@@ -821,7 +829,6 @@ export default function AdminDashboard() {
           {activeTab === "professors" && renderProfessors()}
           {activeTab === "rooms" && renderRooms()}
           {activeTab === "logs" && renderLogs()}
-          {/* ✅ REVISION 4: {activeTab === "qr" && renderQR()} removed */}
         </div>
       </main>
 
@@ -868,7 +875,7 @@ export default function AdminDashboard() {
         </div>
       )}
 
-      {/* ✅ REVISION 1: CONFIRM ARCHIVE / UNARCHIVE PROFESSOR MODAL */}
+      {/* CONFIRM ARCHIVE / UNARCHIVE PROFESSOR MODAL */}
       {confirmArchive && (
         <div style={S.overlay} onClick={e => { if (e.target === e.currentTarget) setConfirmArchive(null); }}>
           <div style={S.confirmModal}>
@@ -892,7 +899,7 @@ export default function AdminDashboard() {
         </div>
       )}
 
-      {/* ✅ REVISION 2: FORCE TIME OUT CONFIRMATION MODAL */}
+      {/* FORCE TIME OUT CONFIRMATION MODAL */}
       {confirmForceOut && (
         <div style={S.overlay} onClick={e => { if (e.target === e.currentTarget) setConfirmForceOut(null); }}>
           <div style={S.confirmModal}>
@@ -911,7 +918,7 @@ export default function AdminDashboard() {
         </div>
       )}
 
-      {/* ✅ REVISION 2: QR MODAL (replaces old QR Generator page) */}
+      {/* QR MODAL */}
       {showQRModal && (
         <div style={S.overlay} onClick={e => { if (e.target === e.currentTarget) setShowQRModal(null); }}>
           <div style={{ ...S.confirmModal, maxWidth: 320 }}>
@@ -930,12 +937,9 @@ export default function AdminDashboard() {
                   level="H"
                 />
               </div>
-              {/* Room name label */}
               <div style={{ fontSize: 20, fontWeight: "900", color: BRAND.green, letterSpacing: 2, textAlign: "center" }}>
                 {showQRModal}
               </div>
-
-              {/* QR URL — smaller, below room name */}
               <div style={{ fontSize: 10, color: BRAND.textMuted, textAlign: "center", wordBreak: "break-all", maxWidth: 240 }}>
                 {`${window.location.origin}/time-in#${encodeURIComponent(showQRModal)}`}
               </div>
